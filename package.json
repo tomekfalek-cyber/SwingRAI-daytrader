@@ -3,7 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/worker.test.mjs tests/edge-monitor.test.mjs",
+    "test": "node --test tests/worker.test.mjs tests/edge-monitor.test.mjs tests/crypto-core.test.mjs",
+    "test:core": "node --test tests/crypto-core.test.mjs",
+    "validate:demo": "node crypto-validate.mjs --demo",
+    "validate": "node crypto-validate.mjs",
     "replay:demo": "node tools/replay-worker.mjs --demo --days 7"
   }
 }
