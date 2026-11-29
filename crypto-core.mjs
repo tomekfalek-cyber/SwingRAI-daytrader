@@ -149,7 +149,7 @@ export function parseCsv(text) {
   const lines = text.trim().split(/\r?\n/);
   const head = lines[0].toLowerCase().split(/[;,]/).map(s => s.trim());
   const ix = (...names) => head.findIndex(h => names.includes(h));
-  const it = ix('datetime', 'time', 'date', 'timestamp'), io ex = ix('open', 'o'), ih = ix('high', 'h');
+  const it = ix('datetime', 'time', 'date', 'timestamp'), io = ix('open', 'o'), ih = ix('high', 'h');
   const il = ix('low', 'l'), ic = ix('close', 'c'), iv = ix('volume', 'v', 'vol');
   if ([it, io, ih, il, ic].some(x => x < 0)) throw new Error('CSV: datetime,open,high,low,close');
   const out = [];
