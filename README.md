@@ -45,3 +45,26 @@ Potem nałóż fix daytrading (btcInfo, scoring 1H/15m/5m, TP 2%/SL 1%, ATR 1.8x
 - Longi na odbiciu z potwierdzeniem; shorty nie idą pod impuls wzrostowy
 - Domyślnie minScore 42, risk 1%
 - To poprawia **jakość procesu**, nie gwarantuje zysku
+
+## Edge monitor (czy bot ma przewagę?)
+
+Worker mierzy własną skuteczność zamiast zakładać, że ją ma:
+
+| Element | Co robi | Konfiguracja |
+|---|---|---|
+| **R-multiple** | Każda zamknięta transakcja zapisuje `rMult` (wynik w jednostkach początkowego ryzyka), `setupType`, `quality` | automatycznie |
+| **Shadow trades** | Odrzucone sygnały (limit pozycji, bramki, „blisko sygnału”) są zapisywane z TP/SL i rozstrzygane po cenach. Pokazuje, czy bramka odrzuca zyski czy straty | automatycznie (`state.shadow`) |
+| **Kill switch** | Średnia R z ostatnich 30 transakcji < −0,25 ⇒ pauza wejść na 24 h, potem liczenie od nowa | `killSwitch: true` (domyślnie), `false` wyłącza |
+| **Bramka AI** | Porównuje forward korelację `finalProb` (AI) z R względem samego `score` (reguły). `monitor` tylko mierzy; `auto` wyłącza wpływ modeli, dopóki nie udowodnią przewagi (min. 60 transakcji) | `aiFilter: 'monitor'` (domyślnie) lub `'auto'` |
+| **Raport** | `GET /edge-report` (sesja PIN; `?format=text`) oraz tygodniowy raport na Telegram | automatycznie |
+
+### Odtwarzanie rynku przez prawdziwy worker
+
+```
+node tools/fetch-bybit.mjs --days 60 --out data      # pobierz świece 5m (lokalnie, wymaga internetu)
+node tools/replay-worker.mjs --dir data --days 30    # replay przez worker.js + raport edge
+node tools/replay-worker.mjs --demo --days 7         # dane syntetyczne (tylko sprawdzenie działania)
+npm test                                             # testy workera i edge monitora
+```
+
+Wnioski o przewadze wymagają co najmniej ~100 transakcji na realnych danych z kilku okresów. Wyniki na danych syntetycznych nie świadczą o skuteczności strategii.

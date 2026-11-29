@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/worker.test.mjs"
+    "test": "node --test tests/worker.test.mjs tests/edge-monitor.test.mjs",
+    "replay:demo": "node tools/replay-worker.mjs --demo --days 7"
   }
 }

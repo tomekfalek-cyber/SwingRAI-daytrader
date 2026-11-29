@@ -244,6 +244,172 @@ function countTradesToday(state) {
   return closed + open;
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// EDGE MONITOR — mierzy, czy bot ma przewagę: shadow trades, kill switch, bramka AI, raport
+// ═══════════════════════════════════════════════════════════════════════════
+const SHADOW_HORIZON_MS = 3 * 3600000;   // cień kończy się po 3 h (jak time-stop daytradingu)
+const SHADOW_DEDUP_MS   = 45 * 60000;    // ten sam sym+kierunek nie częściej niż co 45 min
+const SHADOW_KEEP_OPEN  = 60;
+const SHADOW_KEEP_DONE  = 300;
+const KILL_WINDOW       = 30;            // ile ostatnich transakcji ocenia kill switch
+const KILL_MIN_MEAN_R   = -0.25;         // poniżej tej średniej R następuje pauza
+const KILL_PAUSE_MS     = 24 * 3600000;
+const AI_MIN_TRADES     = 60;            // minimum transakcji, by oceniać wartość AI
+const AI_MIN_GAIN       = 0.05;          // o ile korelacja (Spearman) AI musi przewyższyć same reguły
+
+function tradeR(t) { return (t && typeof t.rMult === 'number' && isFinite(t.rMult)) ? t.rMult : null; }
+function meanOf(a) { return a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0; }
+function normReason(m) { return String(m || '').replace(/[0-9]+(\.[0-9]+)?/g, '#').replace(/\s+/g, ' ').trim().slice(0, 80); }
+
+/** Kill switch: gdy średnia R z ostatnich KILL_WINDOW transakcji (od ostatniego wznowienia) jest zła, wstrzymaj wejścia na 24 h. */
+function killSwitchCheck(state, cfg) {
+  if (cfg.killSwitch === false) return;
+  if ((state.killUntil || 0) > Date.now()) return;
+  const since = state.killResumeTs || 0;
+  const rs = (state.trades || []).filter(t => (t.ts || 0) >= since).map(tradeR).filter(r => r !== null).slice(0, KILL_WINDOW);
+  if (rs.length < KILL_WINDOW) return;
+  const m = meanOf(rs);
+  state.killMeanR = +m.toFixed(3);
+  if (m < KILL_MIN_MEAN_R) {
+    state.killUntil = Date.now() + KILL_PAUSE_MS;
+    state.killResumeTs = state.killUntil;   // po wznowieniu liczymy od nowa, żeby nie wyzwolić się na starych transakcjach
+    addLog(state, 'KILL SWITCH: srednia R z ostatnich ' + KILL_WINDOW + ' transakcji = ' + m.toFixed(2) + ' (< ' + KILL_MIN_MEAN_R + ') — pauza wejsc 24h, sprawdz /edge-report', 'err');
+  }
+}
+
+function shadowReasonFor(state, sym, cycleStartIso, fallback) {
+  for (const l of (state.log || [])) {
+    if (l.ts < cycleStartIso) break;
+    if (l.msg.indexOf(sym) === -1) continue;
+    if (/^(BUY|SHORT) SIGNAL/.test(l.msg)) continue;
+    return normReason(l.msg);
+  }
+  return fallback;
+}
+
+/** Cień: zapisuje odrzucony sygnał z poziomami TP/SL, żeby później sprawdzić, czy bramka odrzuciła zysk, czy stratę. */
+function openShadow(state, cfg, sig, side, reason, pp) {
+  if (!sig || !(sig.price > 0) || !(sig.atrD > 0)) return;
+  const sh = state.shadow = state.shadow || { open: [], done: [], stats: {}, lastAt: {} };
+  sh.open = sh.open || []; sh.done = sh.done || []; sh.stats = sh.stats || {}; sh.lastAt = sh.lastAt || {};
+  const now = Date.now(), key = sig.sym + '|' + side;
+  if (now - (sh.lastAt[key] || 0) < SHADOW_DEDUP_MS) return;
+  if (sh.open.length >= SHADOW_KEEP_OPEN) return;
+  const lv = calcDynamicLevels(sig.price, sig.atrD, cfg, pp, sig.spreadPct);
+  const up = lv.tp - sig.price, dn = sig.price - lv.sl;
+  if (!(up > 0) || !(dn > 0)) return;
+  sh.lastAt[key] = now;
+  sh.open.push({
+    sym: sig.sym, side, entry: sig.price,
+    tp: side === 'LONG' ? lv.tp : sig.price - up,
+    sl: side === 'LONG' ? lv.sl : sig.price + dn,
+    reason: normReason(reason), setup: sig.setupType || 'mixed', ts: now
+  });
+}
+
+/** Rozstrzyga otwarte cienie na podstawie bieżących cen (próbkowanie co cykl — przybliżenie, bez ruchów wewnątrz cyklu). */
+function resolveShadows(state, sigs) {
+  const sh = state.shadow; if (!sh || !sh.open) return;
+  const px = {}; for (const s of (sigs || [])) if (s && s.price > 0) px[s.sym] = s.price;
+  const now = Date.now(), keep = [];
+  for (const o of sh.open) {
+    const p = px[o.sym];
+    const dir = o.side === 'LONG' ? 1 : -1, risk = Math.abs(o.entry - o.sl);
+    let R = null;
+    if (p) {
+      const costR = (o.entry * (FEE * 2 + SLIPPAGE_PAPER * 2)) / risk;
+      if (dir * (p - o.tp) >= 0) R = Math.abs(o.tp - o.entry) / risk - costR;
+      else if (dir * (o.sl - p) >= 0) R = -1 - costR;
+      else if (now - o.ts >= SHADOW_HORIZON_MS) R = dir * (p - o.entry) / risk - costR;
+    } else if (now - o.ts >= SHADOW_HORIZON_MS * 2) {
+      continue; // brak ceny zbyt długo — porzuć
+    }
+    if (R === null) { keep.push(o); continue; }
+    const st = sh.stats[o.reason] = sh.stats[o.reason] || { n: 0, sumR: 0, wins: 0 };
+    st.n++; st.sumR = +(st.sumR + R).toFixed(4); if (R > 0) st.wins++;
+    sh.done.unshift({ sym: o.sym, side: o.side, reason: o.reason, setup: o.setup, R: +R.toFixed(3), ts: o.ts });
+  }
+  sh.open = keep;
+  sh.done = sh.done.slice(0, SHADOW_KEEP_DONE);
+  const cut = now - 24 * 3600000;
+  for (const k of Object.keys(sh.lastAt || {})) if (sh.lastAt[k] < cut) delete sh.lastAt[k];
+}
+
+/** Po cyklu: każdy sygnał, który nie został otwarty (bramka, limit) lub był o włos od sygnału, trafia do cieni z powodem. */
+function recordShadows(state, cfg, sigs, cycleStart, blockText) {
+  const iso = new Date(cycleStart).toISOString();
+  for (const sig of (sigs || [])) {
+    if (!sig) continue;
+    const pp = (state.pairParams && state.pairParams[sig.sym]) || PAIR_PARAMS_DEFAULT[sig.sym] || null;
+    const openedNow = side => (state.positions || []).some(p => p.sym === sig.sym && (p.side || 'LONG') === side && (p.entryTs || 0) >= cycleStart);
+    if (sig.buy && !openedNow('LONG')) openShadow(state, cfg, sig, 'LONG', shadowReasonFor(state, sig.sym, iso, blockText || 'limit pozycji/dzienny'), pp);
+    else if (!sig.buy && sig.scoreBuy) {
+      const w = (sig.why || []).find(x => /blok|block|CHOP|Conflict|konflikt|fail|brak|Brak|EDGE/i.test(x));
+      openShadow(state, cfg, sig, 'LONG', 'blisko: ' + (w || 'bramka'), pp);
+    }
+    if (sig.shortSignal && !openedNow('SHORT')) openShadow(state, cfg, sig, 'SHORT', shadowReasonFor(state, sig.sym, iso, blockText || 'limit pozycji/dzienny'), pp);
+  }
+}
+
+function ranksOf(a) {
+  const idx = a.map((v, i) => [v, i]).sort((x, y) => x[0] - y[0]), r = new Array(a.length);
+  for (let i = 0; i < idx.length;) { let j = i; while (j + 1 < idx.length && idx[j + 1][0] === idx[i][0]) j++; const rk = (i + j) / 2 + 1; for (let k = i; k <= j; k++) r[idx[k][1]] = rk; i = j + 1; }
+  return r;
+}
+function spearman(x, y) {
+  if (x.length < 3) return 0;
+  const rx = ranksOf(x), ry = ranksOf(y), mx = meanOf(rx), my = meanOf(ry);
+  let n = 0, dx = 0, dy = 0;
+  for (let i = 0; i < rx.length; i++) { n += (rx[i] - mx) * (ry[i] - my); dx += (rx[i] - mx) ** 2; dy += (ry[i] - my) ** 2; }
+  return dx && dy ? n / Math.sqrt(dx * dy) : 0;
+}
+
+/** Czy AI (ensemble) lepiej porządkuje transakcje niż same reguły? finalProb i score zapisane w chwili wejścia, więc test jest "forward". */
+function aiEdgeStatus(state) {
+  const tr = (state.trades || []).filter(t => tradeR(t) !== null && typeof t.score === 'number' && typeof t.finalProb === 'number').slice(0, 150);
+  if (tr.length < AI_MIN_TRADES) return { n: tr.length, enabled: false, reason: 'za malo transakcji (' + tr.length + '/' + AI_MIN_TRADES + ')' };
+  const R = tr.map(tradeR);
+  const rhoScore = spearman(tr.map(t => t.score), R), rhoAI = spearman(tr.map(t => t.finalProb), R), gain = rhoAI - rhoScore;
+  const enabled = rhoAI > 0.05 && gain >= AI_MIN_GAIN;
+  return { n: tr.length, rhoScore: +rhoScore.toFixed(3), rhoAI: +rhoAI.toFixed(3), gain: +gain.toFixed(3), enabled,
+    reason: enabled ? 'AI poprawia ranking wzgledem samych regul' : 'AI nie dowiodlo przewagi nad samymi regulami' };
+}
+
+function buildEdgeReport(state, cfg) {
+  const withR = (state.trades || []).filter(t => tradeR(t) !== null);
+  const groups = {};
+  for (const t of withR) { const k = (t.setupType || '?') + '/' + (t.side || 'LONG'); (groups[k] = groups[k] || []).push(tradeR(t)); }
+  const bySetup = Object.entries(groups).map(([setup, a]) => ({ setup, n: a.length, meanR: +meanOf(a).toFixed(3), winrate: +(100 * a.filter(x => x > 0).length / a.length).toFixed(0), reliable: a.length >= 30 })).sort((a, b) => b.n - a.n);
+  const sh = state.shadow || {};
+  const byReason = Object.entries(sh.stats || {}).map(([reason, s]) => ({ reason, n: s.n, meanR: +(s.sumR / s.n).toFixed(3), winrate: +(100 * s.wins / s.n).toFixed(0) })).sort((a, b) => b.n - a.n).slice(0, 15);
+  const notes = [];
+  for (const r of byReason) {
+    if (r.n >= 15 && r.meanR > 0.15) notes.push('Bramka "' + r.reason + '" odrzuca zyskowne sygnaly (srednio ' + r.meanR + 'R, n=' + r.n + ') — rozwaz poluzowanie.');
+    if (r.n >= 15 && r.meanR < -0.2) notes.push('Bramka "' + r.reason + '" dobrze filtruje (odrzucone srednio ' + r.meanR + 'R, n=' + r.n + ').');
+  }
+  const ai = state.aiStatus || aiEdgeStatus(state);
+  if (!ai.enabled) notes.push('AI: ' + ai.reason + (ai.n >= AI_MIN_TRADES ? '' : '.'));
+  if (withR.length < 100) notes.push('Za malo transakcji (' + withR.length + ') na wnioski o przewadze — potrzeba co najmniej 100.');
+  return {
+    generatedAt: new Date().toISOString(),
+    trades: { n: withR.length, meanR: +meanOf(withR.map(tradeR)).toFixed(3), winrate: withR.length ? +(100 * withR.filter(t => tradeR(t) > 0).length / withR.length).toFixed(0) : 0, bySetup },
+    shadow: { open: (sh.open || []).length, done: (sh.done || []).length, byReason },
+    killSwitch: { enabled: cfg.killSwitch !== false, active: (state.killUntil || 0) > Date.now(), until: state.killUntil || 0, meanR: state.killMeanR },
+    ai, aiFilterMode: cfg.aiFilter || 'monitor', notes
+  };
+}
+
+function formatEdgeReport(r) {
+  const L = ['RAPORT EDGE ' + r.generatedAt.slice(0, 16).replace('T', ' ') + ' UTC',
+    'Transakcje (z R): ' + r.trades.n + ' | srednia R ' + r.trades.meanR + ' | winrate ' + r.trades.winrate + '%'];
+  for (const s of r.trades.bySetup.slice(0, 6)) L.push('  ' + s.setup + ': n=' + s.n + ' R=' + s.meanR + ' wr=' + s.winrate + '%' + (s.reliable ? '' : ' (maly n)'));
+  L.push('Kill switch: ' + (r.killSwitch.active ? 'AKTYWNY' : 'ok') + (r.killSwitch.meanR !== undefined ? ' (R30=' + r.killSwitch.meanR + ')' : ''));
+  L.push('AI (' + r.aiFilterMode + '): ' + r.ai.reason);
+  if (r.shadow.byReason.length) { L.push('Odrzucone sygnaly (cien):'); for (const s of r.shadow.byReason.slice(0, 5)) L.push('  ' + s.reason + ': n=' + s.n + ' R=' + s.meanR); }
+  for (const n of r.notes) L.push('! ' + n);
+  return L.join('\n');
+}
+
 function dailyPnlPct(state, equity) {
   if (!equity || equity <= 0) return 0;
   const base = state.dailyStartBalance > 0 ? state.dailyStartBalance : equity;
@@ -371,6 +537,18 @@ export default {
       addLog(state, 'Statystyki i modele AI wyczyszczone recznie (pozycje i config bez zmian)', 'warn');
       await env.SWINGAI_REVOLUT_KV.put('state', JSON.stringify(state));
       return pinJsonResp({ ok:true }, 200, request);
+    }
+
+    if (url.pathname === '/edge-report') {
+      const sessionOk = await isValidSession(env, request);
+      if (!sessionOk) return pinJsonResp({ ok:false, error:'Sesja wygasla — zaloguj sie ponownie' }, 401, request);
+      const cfg = await getConfig(env);
+      const state = await getState(env);
+      const rep = buildEdgeReport(state, cfg);
+      if (url.searchParams.get('format') === 'text') {
+        return new Response(formatEdgeReport(rep), { headers: { 'Content-Type': 'text/plain; charset=utf-8', ...pinCorsHeaders(request) } });
+      }
+      return pinJsonResp({ ok:true, report: rep }, 200, request);
     }
 
     if (url.pathname === '/journal') {
@@ -682,6 +860,11 @@ async function runBotCycle(env) {
   const nb  = makeNB(state.nb);
   const gbm = makeGBM(state.gbm);
   const ql  = makeQL(state.ql);
+  const cycleStart = Date.now();
+  // Bramka AI: 'monitor' (domyślnie) tylko mierzy; 'auto' wyłącza wpływ modeli, dopóki nie wykażą przewagi nad samymi regułami
+  const aiSt = aiEdgeStatus(state); state.aiStatus = aiSt;
+  const aiOff = cfg.aiFilter === 'auto' && !aiSt.enabled;
+  const nbUse = aiOff ? makeNB(null) : nb, gbmUse = aiOff ? makeGBM(null) : gbm, qlUse = aiOff ? makeQL(null) : ql;
   const ew  = state.ensembleW || { score:1, nb:0.8, gbm:0.9, obi:0.3, ql:0.5 };
   const pairParams = state.pairParams || {};
   const adaptiveMinScore = state.adaptiveMinScore || cfg.minScore;
@@ -700,7 +883,7 @@ async function runBotCycle(env) {
     const sigs = [];
     for (const sym of PAIRS) {
       try {
-        const s = await analyzeSwing(sym, cfg, state, nb, gbm, ql, ew, pairParams, adaptiveMinScore, btcInfo);
+        const s = await analyzeSwing(sym, cfg, state, nbUse, gbmUse, qlUse, ew, pairParams, adaptiveMinScore, btcInfo);
         sigs.push(s);
       } catch(e) {
         addLog(state, sym + ': ' + e.message, 'warn');
@@ -720,11 +903,16 @@ async function runBotCycle(env) {
       quality: s.quality, setupType: s.setupType
     }));
 
+    resolveShadows(state, sigs);
+    killSwitchCheck(state, cfg);
+    const killActive = (state.killUntil || 0) > Date.now();
+
     const dailyBase = state.dailyStartBalance > 0 ? state.dailyStartBalance : (cfg.paperBalance || 1000);
     const dailyLossOk = (state.dailyPnl || 0) > -DAILY_LOSS_LIMIT * dailyBase;
 
     const blockReason = !dailyLossOk ? 'dzienny limit strat -8%'
       : (state.drawdownBlock || 0) > Date.now() ? 'circuit breaker'
+      : killActive ? 'kill switch (srednia R ' + state.killMeanR + ')'
       : null;
 
     if (fg.val < 10) {
@@ -735,6 +923,11 @@ async function runBotCycle(env) {
       addLog(state, 'Dzienny limit strat przekroczony (-' + (DAILY_LOSS_LIMIT*100).toFixed(0) + '% od $' + dailyBase.toFixed(0) + ')', 'err');
     } else if ((state.drawdownBlock || 0) > Date.now()) {
       addLog(state, 'Circuit breaker aktywny — brak nowych pozycji', 'warn');
+    } else if (killActive) {
+      if (Date.now() - (state.killLogTs || 0) > 3600000) {
+        state.killLogTs = Date.now();
+        addLog(state, 'Kill switch aktywny do ' + new Date(state.killUntil).toISOString().slice(0, 16) + ' UTC — brak nowych pozycji', 'warn');
+      }
     } else {
       // Rank by dayTradeQuality — take best first (max expectancy)
       const equityNow = cfg.mode === 'live'
@@ -767,6 +960,8 @@ async function runBotCycle(env) {
         }
       }
     }
+
+    recordShadows(state, cfg, sigs, cycleStart, blockReason);
 
     const trades = state.trades || [];
     nb.trainFromTrades(trades);
@@ -833,6 +1028,12 @@ if (trades.length >= 25 && milestone > (state.lastEnsembleRebalance || 0)) {
       blockReason
     });
     addJournalEntry(state, cycleJournal);
+
+    if ((Date.now() - (state.lastEdgeReportTs || 0)) > 7 * 86400000 && (state.trades || []).length >= 10) {
+      state.lastEdgeReportTs = Date.now();
+      addLog(state, 'Raport edge (co 7 dni) — szczegoly: /edge-report', 'ok');
+      await tgSend(cfg, formatEdgeReport(buildEdgeReport(state, cfg)));
+    }
 
     state.lastCycle = Date.now();
     addLog(state, 'Skan #' + state.iter + ' OK | poz: ' + (state.positions||[]).length + '/' + cfg.maxPos + ' | F&G:' + fg.val, 'ok');
@@ -2059,13 +2260,17 @@ async function closePosition(pos, price, reason, cfg, state, ql) {
     ql.update(pos.qlSig, 'BUY', reward, null);
   }
 
+  // R-multiple: wynik w jednostkach początkowego ryzyka (rozmiar × odległość do SL) — podstawa kill switcha, raportu i oceny AI
+  const _riskUsd = pos.size * Math.abs(pos.entry - (pos.initialSl || pos.sl)) / (pos.entry || 1);
+  const _rMult = _riskUsd > 0 ? +(pnl / _riskUsd).toFixed(3) : null;
   const trade = {
     sym: pos.sym, side: pos.side || 'LONG', entry: pos.entry, exit: execPrice, qty: pos.qty,
     pnl: +pnl.toFixed(4), pnlPct: +pnlPct.toFixed(2),
     execVsSignalPricePct,
     durH, reason, score: pos.score, finalProb: pos.finalProb,
     aiMethod: pos.aiMethod, nbFeatures: pos.nbFeatures, gbmFeatures: pos.gbmFeatures,
-    nbLabel: pos.nbLabel || 'NEUTRAL', gbmProb: pos.gbmProb, ts: Date.now()
+    nbLabel: pos.nbLabel || 'NEUTRAL', gbmProb: pos.gbmProb, ts: Date.now(),
+    setupType: pos.setupType, quality: pos.quality, entryTs: pos.entryTs, rMult: _rMult
   };
   state.trades = [trade, ...(state.trades || [])].slice(0, 300);
   state.stats = calcStats(state.trades);
@@ -3172,6 +3377,8 @@ function defaultConfig() {
     tp: 0.02, sl: 0.01, trail: 0.008,
     maxPos: 3, posSize: 12, riskPct: 1.0, // daytrading: mniej pozycji, mniejsze ryzyko
     paperBalance: 1000, minScore:42, fgMin: 10,
+    killSwitch: true,        // pauza 24h, gdy srednia R z ostatnich 30 transakcji < -0.25
+    aiFilter: 'monitor',     // 'monitor' = tylko mierz wartosc AI; 'auto' = wylacz AI, dopoki nie dowiedzie przewagi
     revxApiKey: '', revxPrivKey: '',
     tgToken: '', tgChat: ''
   };
