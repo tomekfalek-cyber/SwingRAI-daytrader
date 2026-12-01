@@ -1,6 +1,7 @@
 (function () {
   'use strict';
   var files = [
+    'crypto-daytrade-fix.js?v=v1',
     'crypto-risk-banner.js?v=v2',
     'crypto-oos-filter.js?v=v2',
     'crypto-forward-journal.js?v=v2',
