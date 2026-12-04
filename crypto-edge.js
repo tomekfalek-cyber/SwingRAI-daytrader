@@ -1,117 +1,71 @@
 /**
- * SwingRAI Crypto Edge Pack — reguły jakości wejścia (nie gwarancja zysku).
- * Cel: mniej losowych shortów, longi na odbiciu z potwierdzeniem, R:R po opłatach.
+ * Crypto Edge — filtr wejść daytrade (wolumen, momentum, R:R po opłatach Revolut X)
+ * + auto-load daytrade pack na GitHub Pages
  */
 (function (global) {
   'use strict';
   if (global.__CRYPTO_EDGE__) return;
   global.__CRYPTO_EDGE__ = true;
 
-  var FEE = 0.0009; // Revolut X taker ok.
+  var FEE_RT = 0.0016; // ~round-trip Revolut X approx
 
-  function roundTripCostPct() {
-    // wejście + wyjście taker
-    return FEE * 2 + 0.0002; // lekki poślizg
-  }
-
-  /** Czy setup ma sens po kosztach: cel TP vs SL w % */
-  function netRROk(tpPct, slPct) {
-    var rt = roundTripCostPct() * 100; // w punktach %
-    var tp = +tpPct, sl = +slPct;
-    if (!(sl > 0) || !(tp > 0)) return { ok: false, why: 'brak TP/SL' };
-    var net = (tp - rt) / (sl + rt);
-    if (net < 1.2) return { ok: false, why: 'net R:R ' + net.toFixed(2) + ' < 1.2 po opłatach' };
-    return { ok: true, netRR: net };
-  }
-
-  /** Momentum  krótkie: ostatnie n domknięć */
-  function momUp(closes, n) {
-    if (!closes || closes.length < n + 1) return false;
-    var a = closes[closes.length - 1 - n], b = closes[closes.length - 1];
-    return b > a * 1.002;
-  }
-  function momDown(closes, n) {
-    if (!closes || closes.length < n + 1) return false;
-    var a = closes[closes.length - 1 - n], b = closes[closes.length - 1];
-    return b < a * 0.998;
-  }
-
-  /**
-   * Gate przed OPEN long/short.
-   * sig: { side|buy|score|finalProb|volR|vol4R|rsi, tp, sl }
-   * ctx: { closes1h, closes15m, regime }
-   */
   function entryGate(sig, ctx) {
-    ctx = ctx || {};
-    var side = sig.side || (sig.buy ? 'LONG' : (sig.short || sig.shortSignal ? 'SHORT' : ''));
-    if (sig.buy && !side) side = 'LONG';
-    if ((sig.shortSignal || sig.short) && side !== 'LONG') side = 'SHORT';
-    if (side !== 'LONG' && side !== 'SHORT') return { ok: false, why: 'brak strony' };
+    if (!sig) return { ok: false, why: 'brak sygnału' };
+    var side = (sig.buy || sig.scoreBuy) ? 'LONG' : ((sig.shortSignal || sig.scoreShort) ? 'SHORT' : null);
+    if (!side) return { ok: false, why: 'brak strony' };
 
-    var score = sig.score != null ? +sig.score : (sig.finalProb != null ? +sig.finalProb * 100 : 0);
-    var fp = sig.finalProb != null ? +sig.finalProb : score / 100;
-    var volR = sig.volR != null ? +sig.volR : 1;
-    var vol4 = sig.vol4R != null ? +sig.vol4R : volR;
+    var px = +sig.price || 0;
+    var atr = +sig.atrD || 0;
+    if (!(px > 0)) return { ok: false, why: 'brak ceny' };
 
-    // Martwy wolumen — nie daytrade
-    if (volR < 0.45 && vol4 < 0.45) return { ok: false, why: 'wolumen martwy (volR)' };
+    // Martwy wolumen
+    if (sig.rvol != null && sig.rvol < 0.35) return { ok: false, why: 'martwy wolumen (rvol)' };
 
-    // Score floor
-    if (side === 'LONG' && score < 42 && fp < 0.42) return { ok: false, why: 'score long za niski' };
-    if (side === 'SHORT' && fp > 0.55) {
-      // score long-oriented: wysokie finalProb = słaby short
-      return { ok: false, why: 'finalProb za wysokie na SHORT' };
+    var closes1h = (ctx && ctx.closes1h) || sig.closes1h || [];
+    if (closes1h.length >= 6) {
+      var a = closes1h[closes1h.length - 6], b = closes1h[closes1h.length - 1];
+      var ch = a > 0 ? (b - a) / a : 0;
+      if (side === 'LONG' && ch < -0.025) return { ok: false, why: 'LONG pod silnym impulsem spadkowym 1h' };
+      if (side === 'SHORT' && ch > 0.025) return { ok: false, why: 'SHORT pod silnym impulsem wzrostowym 1h' };
     }
 
-    // Momentum alignment (przewaga: nie idź pod świeży impuls)
-    var c1 = ctx.closes1h || ctx.closes || [];
-    if (side === 'LONG' && c1.length > 6 && momDown(c1, 6) && !momUp(c1, 2)) {
-      return { ok: false, why: 'LONG pod silnym impulsem spadkowym 1h' };
-    }
-    if (side === 'SHORT' && c1.length > 6 && momUp(c1, 6) && !momDown(c1, 2)) {
-      return { ok: false, why: 'SHORT pod silnym impulsem wzrostowym 1h' };
-    }
+    // Net R:R po kosztach
+    var tp = +(sig.tpDist || 0) || (+sig.tpPct || 0.02);
+    var sl = +(sig.slDist || 0) || (+sig.slPct || 0.01);
+    if (sl > 0 && tp / sl < 1.3) return { ok: false, why: 'R:R netto za słabe po opłatach' };
+    if (tp > 0 && tp < FEE_RT * 1.5) return { ok: false, why: 'TP nie pokrywa kosztów rundy' };
 
-    // Odbicie long: preferuj gdy krótkie mom up
-    if (side === 'LONG' && c1.length > 3 && momUp(c1, 3)) {
-      /* bonus path — ok */ 
-    }
+    var score = +sig.score || 0;
+    var fp = +sig.finalProb || 0;
+    if (side === 'LONG' && score < 38 && fp < 0.38) return { ok: false, why: 'score long za niski' };
 
-    // R:R po fee
-    var tp = sig.tpPct != null ? sig.tpPct : (sig.tp && sig.price ? Math.abs(sig.tp / sig.price - 1) * 100 : 1.2);
-    var sl = sig.slPct != null ? sig.slPct : (sig.sl && sig.price ? Math.abs(1 - sig.sl / sig.price) * 100 : 0.8);
-    // jeśli tp/sl w ułamku 0.01 = 1%
-    if (tp > 0 && tp < 0.2) tp = tp * 100;
-    if (sl > 0 && sl < 0.2) sl = sl * 100;
-    var rr = netRROk(tp, sl);
-    if (!rr.ok) return rr;
-
-    // Reżim sideways: tylko wyższy score
-    if (ctx.regime === 'sideways' && side === 'LONG' && score < 50) {
-      return { ok: false, why: 'sideways: long tylko score>=50' };
-    }
-
-    return { ok: true, why: 'EDGE OK ' + side + ' netRR~' + (rr.netRR || 0).toFixed(2), netRR: rr.netRR };
+    return { ok: true, why: 'edge OK ' + side };
   }
 
-  /** Dostosuj size: przy słabszym edge mniejszy size */
-  function sizeMult(gate, base) {
-    if (!gate || !gate.ok) return 0;
-    var m = 1;
-    if (gate.netRR != null && gate.netRR < 1.5) m = 0.7;
-    if (gate.netRR != null && gate.netRR >= 2) m = 1.1;
-    return (base || 1) * m;
-  }
-
-  global.CRYPTO_EDGE = {
-    FEE: FEE,
-    roundTripCostPct: roundTripCostPct,
-    netRROk: netRROk,
-    entryGate: entryGate,
-    sizeMult: sizeMult,
-    momUp: momUp,
-    momDown: momDown
-  };
-
-  if (typeof console !== 'undefined') console.log('[CRYPTO_EDGE] pack active');
+  global.CRYPTO_EDGE = { entryGate: entryGate, FEE_RT: FEE_RT };
 })(typeof window !== 'undefined' ? window : globalThis);
+
+/* Auto-load daytrade pack on GitHub Pages */
+(function () {
+  if (typeof document === 'undefined') return;
+  var files = [
+    'crypto-healthy-dt.js?v=dt3',
+    'crypto-daytrade-fix.js?v=dt3',
+    'crypto-risk-banner.js?v=dt3',
+    'crypto-go-nogo.js?v=dt3',
+    'crypto-streak-guard.js?v=dt3'
+  ];
+  function load(i) {
+    if (i >= files.length) return;
+    var base = files[i].split('?')[0];
+    if (document.querySelector('script[src*="' + base + '"]')) return load(i + 1);
+    var s = document.createElement('script');
+    s.src = files[i];
+    s.async = false;
+    s.onload = function () { load(i + 1); };
+    s.onerror = function () { load(i + 1); };
+    (document.head || document.documentElement).appendChild(s);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { setTimeout(function () { load(0); }, 200); });
+  else setTimeout(function () { load(0); }, 200);
+})();
