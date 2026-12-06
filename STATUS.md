@@ -1,19 +1,15 @@
-# SwingRAI — paper-first (bez Revolut)
+# SwingRAI — paper-first (aktualizacja)
 
-## Zasada
-Nie łącz Revolut X, dopóki **PAPER SIM** nie pokazuje stabilnie dodatniego avgR / PF.
+## Rynek (kontekst)
+Odbicie po silnej wyprzedaży, extreme fear, wysoka zmienność. SHORT na mocno zielonym dniu BTC jest karany.
 
-## Na GitHub Pages
-- Ceny: `crypto-paper-market.js` (Binance Vision)
-- Symulacja: `crypto-paper-sim.js` (15m, TP 1.2% / SL 0.8%)
-- Status: `GO-PAPER` | `PAPER-ONLY` | `NO-GO` — **nigdy auto LIVE**
+## Nowe moduły (GitHub Pages)
+- **Precision Desk** — scoring 0–100 + SL/TP ATR (nie auto-trade)
+- **Paper Sim v2** — reżim 4h, pullback EMA9, ATR TP/SL, filtr vol/BTC
+- **Edge v5** — blokada SHORT przy BTC +3% 24h
 
-## Kryteria
-| Status | Warunek |
-|--------|--------|
-| GO-PAPER | n≥25, avgR>0.05, PF≥1.15, maxDD<12R |
-| PAPER-ONLY | za mało danych lub na granicy |
-| NO-GO | ujemne R / słaby PF — nie łącz konta |
+## Status
+GO-PAPER / PAPER-ONLY / NO-GO — **nigdy auto LIVE** bez Workera i dodatniego edge.
 
-## Revolut później
-Worker + KV + API + forward na realnych świecach (~100 trade'ów).
+## Revolut
+Dopiero gdy wiele okien paper daje avgR>0 i PF≥1.2.
