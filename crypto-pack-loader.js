@@ -1,11 +1,12 @@
 (function () {
   'use strict';
   var files = [
-    'crypto-healthy-dt.js?v=dt3',
-    'crypto-daytrade-fix.js?v=dt3',
-    'crypto-risk-banner.js?v=dt3',
-    'crypto-go-nogo.js?v=dt3',
-    'crypto-streak-guard.js?v=dt3'
+    'crypto-healthy-dt.js?v=v3',
+    'crypto-daytrade-fix.js?v=v3',
+    'crypto-risk-banner.js?v=v3',
+    'crypto-go-nogo.js?v=v3',
+    'crypto-streak-guard.js?v=v3',
+    'crypto-paper-market.js?v=v1'
   ];
   files.forEach(function (src) {
     var base = src.split('?')[0];
