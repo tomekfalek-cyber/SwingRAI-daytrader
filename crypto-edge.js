@@ -1,78 +1,50 @@
 /**
- * SwingRAI Crypto Edge Pack
+ * Crypto Edge v4 — daytrade quality gate
  */
 (function (global) {
   'use strict';
-  if (global.__CRYPTO_EDGE__) return;
+  if (global.__CRYPTO_EDGE_V4__) return;
+  global.__CRYPTO_EDGE_V4__ = true;
   global.__CRYPTO_EDGE__ = true;
-  var FEE = 0.0009;
-  function roundTripCostPct() { return FEE * 2 + 0.0002; }
-  function netRROk(tpPct, slPct) {
-    var rt = roundTripCostPct() * 100;
-    var tp = +tpPct, sl = +slPct;
-    if (!(sl > 0) || !(tp > 0)) return { ok: false, why: 'brak TP/SL' };
-    var net = (tp - rt) / (sl + rt);
-    if (net < 1.2) return { ok: false, why: 'net R:R ' + net.toFixed(2) + ' < 1.2 po oplatach' };
-    return { ok: true, netRR: net };
-  }
-  function momUp(closes, n) {
-    if (!closes || closes.length < n + 1) return false;
-    var a = closes[closes.length - 1 - n], b = closes[closes.length - 1];
-    return b > a * 1.002;
-  }
-  function momDown(closes, n) {
-    if (!closes || closes.length < n + 1) return false;
-    var a = closes[closes.length - 1 - n], b = closes[closes.length - 1];
-    return b < a * 0.998;
-  }
+
+  var FEE_RT = 0.0016;
+
   function entryGate(sig, ctx) {
-    ctx = ctx || {};
-    var side = sig.side || (sig.buy ? 'LONG' : (sig.short || sig.shortSignal ? 'SHORT' : ''));
-    if (sig.buy && !side) side = 'LONG';
-    if ((sig.shortSignal || sig.short) && side !== 'LONG') side = 'SHORT';
-    if (side !== 'LONG' && side !== 'SHORT') return { ok: false, why: 'brak strony' };
-    var score = sig.score != null ? +sig.score : (sig.finalProb != null ? +sig.finalProb * 100 : 0);
-    var fp = sig.finalProb != null ? +sig.finalProb : score / 100;
-    var volR = sig.volR != null ? +sig.volR : 1;
-    var vol4 = sig.vol4R != null ? +sig.vol4R : volR;
-    if (volR < 0.45 && vol4 < 0.45) return { ok: false, why: 'wolumen martwy (volR)' };
-    if (side === 'LONG' && score < 38 && fp < 0.38) {
-      var cTmp = ctx.closes1h || ctx.closes || [];
-      if (!(cTmp.length > 4 && momUp(cTmp, 3))) return { ok: false, why: 'score long za niski' };
+    if (!sig) return { ok: false, why: 'brak sygnału' };
+    var side = sig.side || (sig.buy || sig.scoreBuy ? 'LONG' : ((sig.shortSignal || sig.scoreShort) ? 'SHORT' : null));
+    if (!side) return { ok: false, why: 'brak strony' };
+    var px = +sig.price || 0;
+    if (!(px > 0)) return { ok: false, why: 'brak ceny' };
+    if (sig.rvol != null && sig.rvol < 0.4) return { ok: false, why: 'martwy wolumen (rvol<0.4)' };
+    var closes1h = (ctx && (ctx.closes1h || ctx.closes)) || sig.closes1h || [];
+    if (closes1h.length >= 8) {
+      var a = closes1h[closes1h.length - 8], b = closes1h[closes1h.length - 1];
+      var ch = a > 0 ? (b - a) / a : 0;
+      if (side === 'LONG' && ch < -0.02) return { ok: false, why: 'LONG pod impulsem spadkowym 1h' };
+      if (side === 'SHORT' && ch > 0.02) return { ok: false, why: 'SHORT pod impulsem wzrostowym 1h' };
+      if (side === 'SHORT' && ch > 0.008) return { ok: false, why: 'DAYTRADE: SHORT przy mom. w górę' };
     }
-    if (side === 'SHORT' && fp > 0.55) return { ok: false, why: 'finalProb za wysokie na SHORT' };
-    var c1 = ctx.closes1h || ctx.closes || [];
-    if (side === 'LONG' && c1.length > 6 && momDown(c1, 6) && !momUp(c1, 2))
-      return { ok: false, why: 'LONG pod silnym impulsem spadkowym 1h' };
-    if (side === 'SHORT' && c1.length > 4 && (momUp(c1, 6) || momUp(c1, 3) || momUp(c1, 2)))
-      return { ok: false, why: 'SHORT zablokowany — momentum wzrostowe (daytrade)' };
-    var tp = sig.tpPct != null ? sig.tpPct : 1.2;
-    var sl = sig.slPct != null ? sig.slPct : 0.8;
-    if (tp > 0 && tp < 0.2) tp = tp * 100;
-    if (sl > 0 && sl < 0.2) sl = sl * 100;
-    var rr = netRROk(tp, sl);
-    if (!rr.ok) return rr;
-    if (ctx.regime === 'sideways' && side === 'LONG' && score < 48 && !(c1.length > 4 && momUp(c1, 3)))
-      return { ok: false, why: 'sideways: long tylko score>=48 lub mom up' };
-    try {
-      if (global.CRYPTO_OOS && sig.setup) {
-        if (!global.CRYPTO_OOS.isAllowed(sig.setup, side))
-          return { ok: false, why: 'OOS OFF setup ' + sig.setup + '/' + side };
-      }
-    } catch (eO) {}
-    return { ok: true, why: 'EDGE OK ' + side + ' netRR~' + (rr.netRR != null ? rr.netRR.toFixed(2) : '?') };
+    var tp = +(sig.tpPct || sig.tpDist || 0) || 0.012;
+    var sl = +(sig.slPct || sig.slDist || 0) || 0.008;
+    if (sl > 0 && (tp - FEE_RT) / (sl + FEE_RT) < 1.25) return { ok: false, why: 'net R:R < 1.25 po opłatach' };
+    if (tp > 0 && tp < FEE_RT * 1.8) return { ok: false, why: 'TP nie pokrywa kosztów' };
+    var score = +sig.score || 0;
+    var fp = +sig.finalProb || 0;
+    if (side === 'LONG' && score < 40 && fp < 0.40) return { ok: false, why: 'score/prob long za niskie' };
+    if (side === 'SHORT' && score < 45 && fp < 0.45) return { ok: false, why: 'SHORT wymaga wyższego progu' };
+    return { ok: true, why: 'edge OK ' + side };
   }
-  function sizeMult(sig, base) {
-    var m = 1;
-    if (sig && sig.finalProb >= 0.62) m = 1.1;
-    if (sig && sig.volR != null && sig.volR < 0.7) m = 0.85;
-    return (base || 1) * m;
+
+  global.CRYPTO_EDGE = { entryGate: entryGate, FEE_RT: FEE_RT, version: 4 };
+
+  if (typeof document !== 'undefined') {
+    ['crypto-paper-market.js?v=v2', 'crypto-paper-sim.js?v=v1', 'crypto-pack-loader.js?v=v4'].forEach(function (src) {
+      var base = src.split('?')[0];
+      if (document.querySelector('script[src*="' + base + '"]')) return;
+      var s = document.createElement('script');
+      s.src = src;
+      s.async = false;
+      (document.head || document.documentElement).appendChild(s);
+    });
   }
-  global.CRYPTO_EDGE = { FEE: FEE, roundTripCostPct: roundTripCostPct, netRROk: netRROk, entryGate: entryGate, sizeMult: sizeMult, momUp: momUp, momDown: momDown };
-  try {
-    var s = document.createElement('script');
-    s.src = 'crypto-pack-loader.js?v=v2';
-    (document.head || document.documentElement).appendChild(s);
-  } catch (e) {}
-  if (typeof console !== 'undefined') console.log('[CRYPTO_EDGE] pack active');
 })(typeof window !== 'undefined' ? window : globalThis);

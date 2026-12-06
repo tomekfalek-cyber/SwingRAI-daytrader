@@ -1,39 +1,19 @@
-# SwingRAI-daytrader — status (2026-12)
+# SwingRAI — paper-first (bez Revolut)
 
-## Co działa (GitHub Pages)
+## Zasada
+Nie łącz Revolut X, dopóki **PAPER SIM** nie pokazuje stabilnie dodatniego avgR / PF.
 
-- UI dashboard (paper): pary BTC/ETH/SOL/XRP/PEPE, limity ryzyka, log
-- Moduł `crypto-edge.js` (filtr R:R / wolumen / momentum)
-- **Paper market fallback** `crypto-paper-market.js` — ceny z Binance Vision gdy Worker OFFLINE
-- Silnik `worker.js` w repo (Cloudflare Worker: skan, KV, Revolut X Ed25519)
-- Testy: `npm test`, `npm run validate:demo`
+## Na GitHub Pages
+- Ceny: `crypto-paper-market.js` (Binance Vision)
+- Symulacja: `crypto-paper-sim.js` (15m, TP 1.2% / SL 0.8%)
+- Status: `GO-PAPER` | `PAPER-ONLY` | `NO-GO` — **nigdy auto LIVE**
 
-## Czego brakuje (blokery realnego bota)
+## Kryteria
+| Status | Warunek |
+|--------|--------|
+| GO-PAPER | n≥25, avgR>0.05, PF≥1.15, maxDD<12R |
+| PAPER-ONLY | za mało danych lub na granicy |
+| NO-GO | ujemne R / słaby PF — nie łącz konta |
 
-| Brak | Skutek |
-|------|--------|
-| **Wdrożony Cloudflare Worker** | Domyślny URL `swingai-revolut.tomek-falek.workers.dev` → **404**. Bez Workera: OFFLINE, brak skanu TF, brak egzekucji |
-| **KV `SWINGAI_REVOLUT_KV`** | Brak trwałego state/config/PIN |
-| **Sekrety Revolut X** (API key + Ed25519) | Brak LIVE zleceń na Revolut X |
-| **AUTH_SECRET / PIN** | Ochrona endpointów workera |
-| **Telegram (opcjonalnie)** | Brak alertów |
-| **Udowodniona przewaga** | `validate:demo` na syntetyce: średnia R ujemna — **nie handluj LIVE** bez walk-forward na realnych świecach |
-
-## Jak uruchomić pełnego bota
-
-1. Cloudflare → utwórz Worker, wklej `worker.js` z `main`
-2. Podłącz KV namespace `SWINGAI_REVOLUT_KV`
-3. Ustaw secrets: klucze Revolut X, `AUTH_SECRET`
-4. Deploy → skopiuj URL Workera
-5. Dashboard → **Konfiguracja** → wklej Worker URL + auth
-6. Tryb najpierw **PAPER**, potem LIVE dopiero po dodatnim edge-report
-
-## Paper bez Workera
-
-Po odświeżeniu Pages powinien załadować się badge **PAPER MARKET** (ceny Binance Vision).
-To **nie** zastępuje skanera SMC ani egzekucji — tylko podgląd cen.
-
-## Linki
-
-- Pages: https://tomekfalek-cyber.github.io/SwingRAI-daytrader/
-- Repo: https://github.com/tomekfalek-cyber/SwingRAI-daytrader
+## Revolut później
+Worker + KV + API + forward na realnych świecach (~100 trade'ów).
