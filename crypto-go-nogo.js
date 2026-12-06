@@ -1,38 +1,32 @@
 (function (global) {
   'use strict';
-  if (global.__CRYPTO_GONOGO__) return;
-  global.__CRYPTO_GONOGO__ = true;
-
-  function canTrade() {
+  if (global.__CRYPTO_GONOGO_V2__) return;
+  global.__CRYPTO_GONOGO_V2__ = true;
+  function decide() {
+    var status = 'PAPER-ONLY';
     try {
-      if (global.CRYPTO_STREAK && global.CRYPTO_STREAK.paused && global.CRYPTO_STREAK.paused()) {
-        return { ok: false, why: 'streak pause' };
+      var raw = localStorage.getItem('CRYPTO_PAPER_SIM');
+      if (raw) {
+        var s = JSON.parse(raw).sum;
+        if (s) status = s.status === 'GO-PAPER' ? 'GO-PAPER' : (s.status === 'NO-GO' ? 'NO-GO' : 'PAPER-ONLY');
       }
     } catch (e) {}
-    try {
-      var CFG = global.CFG || {};
-      var pos = (global.state && global.state.positions) || [];
-      if (pos.length >= (CFG.maxPos || 3)) return { ok: false, why: 'max positions' };
-    } catch (e2) {}
-    return { ok: true, why: 'go' };
+    return { status: status, live: false };
   }
-
-  function banner() {
-    var el = document.getElementById('crypto-gonogo');
+  function paint() {
+    var d = decide();
+    var el = document.getElementById('crypto-gonogo-badge');
     if (!el) {
       el = document.createElement('div');
-      el.id = 'crypto-gonogo';
-      el.style.cssText = 'position:fixed;top:8px;right:12px;z-index:9991;padding:6px 10px;border-radius:8px;font-size:11px;background:rgba(15,23,42,.94);border:1px solid rgba(52,211,153,.35);color:#a7f3d0';
+      el.id = 'crypto-gonogo-badge';
+      el.style.cssText = 'position:fixed;top:56px;right:12px;z-index:9992;padding:8px 12px;border-radius:8px;font-size:11px;font-weight:700;background:rgba(15,23,42,.94)';
       document.body.appendChild(el);
     }
-    var c = canTrade();
-    el.style.borderColor = c.ok ? 'rgba(52,211,153,.45)' : 'rgba(248,113,113,.5)';
-    el.style.color = c.ok ? '#a7f3d0' : '#fecaca';
-    el.innerHTML = c.ok ? '<b>GO</b> daytrade' : '<b>NO-GO</b> ' + c.why;
+    var col = d.status === 'GO-PAPER' ? '#86efac' : (d.status === 'NO-GO' ? '#fca5a5' : '#fde68a');
+    el.style.color = col;
+    el.textContent = d.status + ' · LIVE wyłączone';
   }
-
-  global.CRYPTO_GONOGO = { canTrade: canTrade };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { setTimeout(banner, 900); });
-  else setTimeout(banner, 900);
-  setInterval(banner, 10000);
+  global.CRYPTO_GONOGO = { decide: decide, paint: paint };
+  setTimeout(paint, 2500);
+  setInterval(paint, 8000);
 })(typeof window !== 'undefined' ? window : globalThis);
