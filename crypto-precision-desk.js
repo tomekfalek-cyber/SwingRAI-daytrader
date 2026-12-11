@@ -5,7 +5,8 @@
  */
 (function (global) {
   'use strict';
-  if (global.__CRYPTO_PRECISION_DESK__) return;
+  if (global.__CRYPTO_PRECISION_DESK_V3__) return;
+  global.__CRYPTO_PRECISION_DESK_V3__ = true;
   global.__CRYPTO_PRECISION_DESK__ = true;
 
   var BASE = 'https://data-api.binance.vision/api/v3';
