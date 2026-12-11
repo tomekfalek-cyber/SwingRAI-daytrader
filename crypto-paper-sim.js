@@ -183,7 +183,7 @@
     if (!el) {
       el = document.createElement('div');
       el.id = 'crypto-paper-sim-panel';
-      el.style.cssText = 'position:fixed;bottom:120px;left:12px;z-index:9991;max-width:320px;padding:10px 12px;border-radius:10px;font-size:11px;line-height:1.4;background:rgba(10,14,22,.96);border:1px solid rgba(96,165,250,.45);color:#e2e8f0;box-shadow:0 4px 24px rgba(0,0,0,.45)';
+      el.style.cssText = 'position:fixed;bottom:56px;left:12px;z-index:9975;max-width:320px;padding:10px 12px;border-radius:10px;font-size:11px;line-height:1.4;background:rgba(10,14,22,.96);border:1px solid rgba(96,165,250,.45);color:#e2e8f0;box-shadow:0 4px 24px rgba(0,0,0,.45)';
       document.body.appendChild(el);
     }
     var col = sum.status === 'GO-PAPER' ? '#86efac' : (sum.status === 'PAPER-ONLY' ? '#fde68a' : '#fca5a5');
