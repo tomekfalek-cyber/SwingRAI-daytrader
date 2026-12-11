@@ -1,7 +1,8 @@
-/** Crypto Edge v5.1 — entryGate + loader pakietu UI */
+/** Crypto Edge v5.2 — entryGate + pack loader */
 (function (global) {
   'use strict';
-  if (global.__CRYPTO_EDGE_V5__) return;
+  if (global.__CRYPTO_EDGE_V52__) return;
+  global.__CRYPTO_EDGE_V52__ = true;
   global.__CRYPTO_EDGE_V5__ = true;
   global.__CRYPTO_EDGE__ = true;
   var FEE_RT = 0.0016;
@@ -23,12 +24,11 @@
     if (sl > 0 && (tp - FEE_RT) / (sl + FEE_RT) < 1.05) return { ok: false, why: 'R:R' };
     return { ok: true, why: 'edge OK ' + side };
   }
-  global.CRYPTO_EDGE = { entryGate: entryGate, FEE_RT: FEE_RT, version: 5.1 };
+  global.CRYPTO_EDGE = { entryGate: entryGate, FEE_RT: FEE_RT, version: 5.2 };
   if (typeof document !== 'undefined') {
-    var src = 'crypto-pack-loader.js?v=v6';
     if (!document.querySelector('script[src*="crypto-pack-loader.js"]')) {
       var s = document.createElement('script');
-      s.src = src;
+      s.src = 'crypto-pack-loader.js?v=v7';
       s.async = false;
       (document.head || document.documentElement).appendChild(s);
     }
