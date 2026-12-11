@@ -888,7 +888,7 @@ async function runBotCycle(env) {
       } catch(e) {
         addLog(state, sym + ': ' + e.message, 'warn');
       }
-      await sleep(700);
+      await sleep(500);
     }
     sigs.sort((a, b) => b.finalProb - a.finalProb);
     state.lastSigs = sigs.map(s => ({
