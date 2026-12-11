@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="pl">
 <head>
-<script src="crypto-edge.js?v=edge3"></script>
+<script src="crypto-edge.js?v=edge4"></script>
 <meta charset="UTF-8">
 <title>SwingAI DayTrader — Revolut X (AI Agent, Day Trading)</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -330,6 +330,31 @@ tr:hover td{background:rgba(123,97,255,.04);}
   #tab-backtest>div:first-child{grid-template-columns:1fr !important;}
 }
 </style>
+
+<style id="swingrai-ui-fix">
+/* Precision Desk NIGDY nie zasłania prawej strony */
+#crypto-precision-desk{
+  left:12px!important;right:auto!important;bottom:12px!important;
+  max-width:min(280px,calc(100vw - 24px))!important;max-height:42vh!important;
+  z-index:9980!important;
+}
+#crypto-gonogo-badge{z-index:9005!important;top:56px!important;right:12px!important;}
+#crypto-paper-sim-badge, #crypto-papersim, [id*="paper-sim"]{z-index:9975!important;}
+</style>
+<script>
+(function(){
+  function pinPrecision(){
+    var el=document.getElementById('crypto-precision-desk');
+    if(!el) return;
+    el.style.left='12px'; el.style.right='auto'; el.style.bottom='12px';
+    el.style.zIndex='9980';
+  }
+  setInterval(pinPrecision, 2000);
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded', function(){ setTimeout(pinPrecision,500); });
+  else setTimeout(pinPrecision,500);
+})();
+</script>
+
 </head>
 <body>
 
