@@ -824,7 +824,7 @@ async function runBotCycle(env) {
     console.log('Bot already running, skipping cycle');
     return;
   }
-  await env.SWINGAI_REVOLUT_KV.put(lockKey, '1', { expirationTtl: 480 });
+  await env.SWINGAI_REVOLUT_KV.put(lockKey, '1', { expirationTtl: 300 });
   try {
 
   state.iter  = (state.iter || 0) + 1;
