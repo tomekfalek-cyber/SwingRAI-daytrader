@@ -47,7 +47,7 @@
     if (!el) {
       el = document.createElement('div');
       el.id = 'crypto-gonogo-badge';
-      el.style.cssText = 'position:fixed;top:56px;right:12px;z-index:9992;padding:8px 12px;border-radius:8px;font-size:11px;font-weight:700;border:1px solid rgba(255,255,255,.15)';
+      el.style.cssText = 'position:fixed;top:56px;right:12px;z-index:9005;padding:8px 12px;border-radius:8px;font-size:11px;font-weight:700;border:1px solid rgba(255,255,255,.15)';
       document.body.appendChild(el);
     }
     var col = d.status === 'GO-PAPER' ? '#86efac' : (d.status === 'NO-GO' ? '#fca5a5' : '#fde68a');
