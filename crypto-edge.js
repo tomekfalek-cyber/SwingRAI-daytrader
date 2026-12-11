@@ -25,7 +25,7 @@
   }
   global.CRYPTO_EDGE = { entryGate: entryGate, FEE_RT: FEE_RT, version: 5 };
   if (typeof document !== 'undefined') {
-    ['crypto-paper-market.js?v=v3', 'crypto-paper-sim.js?v=v2', 'crypto-precision-desk.js?v=v1', 'crypto-pack-loader.js?v=v5'].forEach(function (src) {
+    ['crypto-paper-market.js?v=v3', 'crypto-paper-sim.js?v=v2', 'crypto-precision-desk.js?v=v2', 'crypto-pack-loader.js?v=v5'].forEach(function (src) {
       var base = src.split('?')[0];
       if (document.querySelector('script[src*="' + base + '"]')) return;
       var s = document.createElement('script'); s.src = src; s.async = false;
