@@ -1,4 +1,4 @@
-/** Crypto Edge v5 */
+/** Crypto Edge v5.1 — entryGate + loader pakietu UI */
 (function (global) {
   'use strict';
   if (global.__CRYPTO_EDGE_V5__) return;
@@ -23,13 +23,14 @@
     if (sl > 0 && (tp - FEE_RT) / (sl + FEE_RT) < 1.05) return { ok: false, why: 'R:R' };
     return { ok: true, why: 'edge OK ' + side };
   }
-  global.CRYPTO_EDGE = { entryGate: entryGate, FEE_RT: FEE_RT, version: 5 };
+  global.CRYPTO_EDGE = { entryGate: entryGate, FEE_RT: FEE_RT, version: 5.1 };
   if (typeof document !== 'undefined') {
-    ['crypto-paper-market.js?v=v3', 'crypto-paper-sim.js?v=v2', 'crypto-precision-desk.js?v=v2', 'crypto-pack-loader.js?v=v5'].forEach(function (src) {
-      var base = src.split('?')[0];
-      if (document.querySelector('script[src*="' + base + '"]')) return;
-      var s = document.createElement('script'); s.src = src; s.async = false;
+    var src = 'crypto-pack-loader.js?v=v6';
+    if (!document.querySelector('script[src*="crypto-pack-loader.js"]')) {
+      var s = document.createElement('script');
+      s.src = src;
+      s.async = false;
       (document.head || document.documentElement).appendChild(s);
-    });
+    }
   }
 })(typeof window !== 'undefined' ? window : globalThis);
