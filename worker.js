@@ -257,6 +257,7 @@ const KILL_PAUSE_MS     = 24 * 3600000;
 const AI_MIN_TRADES     = 60;            // minimum transakcji, by oceniać wartość AI
 const AI_MIN_GAIN       = 0.05;          // o ile korelacja (Spearman) AI musi przewyższyć same reguły
 
+function tsMs(v) { return typeof v === 'string' ? (new Date(v).getTime() || 0) : (+v || 0); }
 function tradeR(t) { return (t && typeof t.rMult === 'number' && isFinite(t.rMult)) ? t.rMult : null; }
 function meanOf(a) { return a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0; }
 function normReason(m) { return String(m || '').replace(/[0-9]+(\.[0-9]+)?/g, '#').replace(/\s+/g, ' ').trim().slice(0, 80); }
@@ -266,7 +267,7 @@ function killSwitchCheck(state, cfg) {
   if (cfg.killSwitch === false) return;
   if ((state.killUntil || 0) > Date.now()) return;
   const since = state.killResumeTs || 0;
-  const rs = (state.trades || []).filter(t => (t.ts || 0) >= since).map(tradeR).filter(r => r !== null).slice(0, KILL_WINDOW);
+  const rs = (state.trades || []).filter(t => tsMs(t.ts) >= since).map(tradeR).filter(r => r !== null).slice(0, KILL_WINDOW);
   if (rs.length < KILL_WINDOW) return;
   const m = meanOf(rs);
   state.killMeanR = +m.toFixed(3);
@@ -1631,7 +1632,7 @@ let buy         = scoreBuy && stagedLong;
   // CRYPTO EDGE: tnie longi bez wolumenu/R:R/momentum
   if (buy && globalThis.CRYPTO_EDGE) {
     try {
-      var _egL = CRYPTO_EDGE.entryGate({ buy: true, side: 'LONG', score: score, finalProb: finalProb, volR: volR, vol4R: vol4R, price: price, tpPct: (levels && (levels.tpPct||levels.tpPctAbs)) || ((typeof CFG!=='undefined'&&CFG.tp)?CFG.tp*100:1.2), slPct: (levels && (levels.slPct||levels.slPctAbs)) || ((typeof CFG!=='undefined'&&CFG.sl)?CFG.sl*100:0.8) }, { closes: (h1 && h1.c) || [], closes1h: (h1 && h1.c) || [], regime: typeof regime !== 'undefined' ? regime : '' });
+      var _egL = CRYPTO_EDGE.entryGate({ buy: true, side: 'LONG', score: score, finalProb: finalProb, volR: volR, vol4R: vol4R, price: price, tpPct: ((cfg && cfg.tp) ? cfg.tp*100 : 1.2), slPct: ((cfg && cfg.sl) ? cfg.sl*100 : 0.8) }, { closes: (h1 && h1.c) || [], closes1h: (h1 && h1.c) || [], regime: typeof regime !== 'undefined' ? regime : '' });
       if (!_egL.ok) { buy = false; why.push('EDGE block LONG: ' + _egL.why); }
       else why.push(_egL.why);
     } catch (eEdgeL) {}
@@ -1639,7 +1640,7 @@ let buy         = scoreBuy && stagedLong;
 let shortSignal = scoreShort && stagedShort;
   if (shortSignal && globalThis.CRYPTO_EDGE) {
     try {
-      var _egS = CRYPTO_EDGE.entryGate({ shortSignal: true, side: 'SHORT', score: score, finalProb: finalProb, volR: volR, vol4R: vol4R, price: price, tpPct: (levels && (levels.tpPct||levels.tpPctAbs)) || ((typeof CFG!=='undefined'&&CFG.tp)?CFG.tp*100:1.2), slPct: (levels && (levels.slPct||levels.slPctAbs)) || ((typeof CFG!=='undefined'&&CFG.sl)?CFG.sl*100:0.8) }, { closes: (h1 && h1.c) || [], closes1h: (h1 && h1.c) || [], regime: typeof regime !== 'undefined' ? regime : '' });
+      var _egS = CRYPTO_EDGE.entryGate({ shortSignal: true, side: 'SHORT', score: score, finalProb: finalProb, volR: volR, vol4R: vol4R, price: price, tpPct: ((cfg && cfg.tp) ? cfg.tp*100 : 1.2), slPct: ((cfg && cfg.sl) ? cfg.sl*100 : 0.8) }, { closes: (h1 && h1.c) || [], closes1h: (h1 && h1.c) || [], regime: typeof regime !== 'undefined' ? regime : '' });
       if (!_egS.ok) { shortSignal = false; why.push('EDGE block SHORT: ' + _egS.why); }
       else why.push(_egS.why);
     } catch (eEdgeS) {}
@@ -1714,7 +1715,44 @@ if (buy && shortSignal) {
 async function checkPositions(cfg, state, env, ql) {
   const updated = [];
   for (const pos of (state.positions || [])) {
-    if (pos.closing) { updated.push(pos); continue; }
+    // Flaga closing nie może zablokować pozycji na zawsze (np. Worker ubity w trakcie zamykania) — po 5 min zdejmujemy.
+    if (pos.closing) {
+      if (Date.now() - (pos.closingAt || 0) > 5 * 60000) {
+        pos.closing = false;
+        addLog(state, 'Reset zawieszonej flagi closing na ' + pos.sym, 'warn');
+      } else { updated.push(pos); continue; }
+    }
+
+    // SELL wysłany, ale bez potwierdzenia fill: sprawdź zlecenie zamiast wysyłać duplikat.
+    if (pos.sellOrderId) {
+      if (!(cfg.mode === 'live' && cfg.revxApiKey && cfg.revxPrivKey) || pos.side === 'SHORT') {
+        delete pos.sellOrderId; delete pos.sellOrderAt;
+      } else {
+        let det = null;
+        try { det = await revxRequest('GET', '/orders/' + pos.sellOrderId, null, cfg); } catch(eOrd) { det = null; }
+        const apx = det && det.average_price ? +det.average_price : 0;
+        const fq  = det && det.filled_base_size ? +det.filled_base_size : 0;
+        const st  = String((det && (det.status || det.state)) || '').toLowerCase();
+        if (apx > 0 && fq > 0) {
+          addLog(state, 'SELL ' + pos.sym + ' potwierdzony po czasie @ ' + apx + ' — zamykam pozycję w stanie bota', 'ok');
+          pos.closing = true; pos.closingAt = Date.now();
+          const closedLate = await closePosition(pos, apx, 'SELL POTWIERDZONY', cfg, state, ql, { price: apx, qty: fq });
+          if (closedLate === false) { pos.closing = false; updated.push(pos); }
+          continue;
+        }
+        if (/cancel|reject|fail|expire/.test(st)) {
+          addLog(state, 'Zlecenie SELL ' + pos.sellOrderId + ' (' + pos.sym + ') ' + st + ' — ponawiam normalną obsługę pozycji', 'warn');
+          delete pos.sellOrderId; delete pos.sellOrderAt;
+        } else if (Date.now() - (pos.sellOrderAt || 0) < 15 * 60000) {
+          updated.push(pos);
+          continue;             // czekamy na fill; bez duplikatu SELL
+        } else {
+          addLog(state, 'Zlecenie SELL ' + pos.sellOrderId + ' (' + pos.sym + ') niepotwierdzone po 15 min — wznawiam obsługę, SPRAWDŹ RĘCZNIE na Revolut X', 'err');
+          try { await tgSend(cfg, '[KRYTYCZNE] SELL ' + pos.sym + ' (zlecenie ' + pos.sellOrderId + ') niepotwierdzony po 15 min — sprawdź ręcznie na Revolut X.'); } catch(eTg) {}
+          delete pos.sellOrderId; delete pos.sellOrderAt;
+        }
+      }
+    }
 
     // BUG FIX #4: partialSelling moze zawisnac na true jesli Worker zostanie
     // ubity w trakcie await revxMarketSell (dlugi sleep 1500*3 + timeout 10s).
@@ -1789,7 +1827,7 @@ async function checkPositions(cfg, state, env, ql) {
         }
 
         if (reason) {
-          pos.closing = true;
+          pos.closing = true; pos.closingAt = Date.now();
           const closed = await closePosition(pos, price, reason, cfg, state, ql);
           if (closed === false) { pos.closing = false; updated.push(pos); }
         } else {
@@ -1803,8 +1841,8 @@ async function checkPositions(cfg, state, env, ql) {
 
       const pnlPct = (price - pos.entry) / pos.entry * 100;
       const ageMs  = Date.now() - pos.entryTs;
-      const riskPct = pos.entry > 0 && pos.sl > 0 ? Math.abs(pos.entry - pos.initialSl) / pos.entry * 100
-                    : (pos.entry > 0 && pos.sl > 0 ? Math.abs(pos.entry - pos.sl) / pos.entry * 100 : cfg.sl * 100);
+      const riskPct = pos.entry > 0 && (pos.initialSl || pos.sl) > 0 ? Math.abs(pos.entry - (pos.initialSl || pos.sl)) / pos.entry * 100
+                    : cfg.sl * 100;
       const rMultiple = riskPct > 0 ? pnlPct / riskPct : 0;
 
       // Breakeven po +1R (SL → entry + fee buffer) — zanim partial
@@ -1868,7 +1906,7 @@ async function checkPositions(cfg, state, env, ql) {
       }
 
       if (reason) {
-        pos.closing = true;
+        pos.closing = true; pos.closingAt = Date.now();
         const closed = await closePosition(pos, price, reason, cfg, state, ql);
         if (closed === false) {
           pos.closing = false;
@@ -2203,7 +2241,7 @@ function buildPosition(sig, price, qty, levels, size, ql, side) {
   };
 }
 
-async function closePosition(pos, price, reason, cfg, state, ql) {
+async function closePosition(pos, price, reason, cfg, state, ql, preFill) {
   const isShort = pos.side === 'SHORT';
   let execPrice = price;
 
@@ -2212,10 +2250,16 @@ async function closePosition(pos, price, reason, cfg, state, ql) {
     // realne zlecenie na Revolut X (nie wspiera short-sellingu na spot).
     execPrice = price * (1 + SLIPPAGE_PAPER);
   } else if (cfg.mode === 'live' && cfg.revxApiKey && cfg.revxPrivKey) {
-    try {
+    if (preFill && preFill.price > 0) {
+      execPrice = preFill.price;            // SELL był już wysłany i potwierdzony po czasie — nie wysyłamy drugiego
+    } else try {
       const res = await revxMarketSell(pos.sym, pos.qty, cfg);
       execPrice = res.price || price;
     } catch(e) {
+      if (e && e.unconfirmedOrderId) {
+        pos.sellOrderId = e.unconfirmedOrderId;
+        pos.sellOrderAt = Date.now();
+      }
       addLog(state, 'SELL FAILED ' + pos.sym + ': ' + e.message, 'err');
       return false;
     }
@@ -2533,8 +2577,7 @@ function sessionSizeMultiplier() {
 
 async function btcDropGuard() {
   try {
-    const r = await fetchWithTimeout(`${BYBIT_BASE}/v5/market/tickers?category=spot&symbol=BTCUSDT`);
-    const d = await r.json();
+    const d = await fetchBybitWithRetry(`${BYBIT_BASE}/v5/market/tickers?category=spot&symbol=BTCUSDT`, 2);
     const t = (d.result && d.result.list && d.result.list[0]) || null;
     if (!t) return { drop: false, pump: false, change24h: 0, change1h: 0, bear1h: false };
     const pct = +(t.price24hPcnt || 0) * 100;
@@ -3071,13 +3114,16 @@ function fetchWithTimeout(url, ms, opts) {
   return fetch(url, options).finally(() => clearTimeout(tid));
 }
 
+const BYBIT_ALT_BASE = 'https://api.bytick.com'; // oficjalna alternatywna domena Bybit
 async function fetchBybitWithRetry(url, tries) {
   tries = tries || 3;
   const delays = [500, 1500, 3000];
   let lastErr;
   for (let attempt = 0; attempt < tries; attempt++) {
     try {
-      const r = await fetchWithTimeout(url, 8000);
+      // co druga próba idzie przez alternatywny host (gdy główny zwraca 403/HTML/timeout)
+      const u = (attempt % 2 === 1 && url.indexOf(BYBIT_BASE) === 0) ? BYBIT_ALT_BASE + url.slice(BYBIT_BASE.length) : url;
+      const r = await fetchWithTimeout(u, 8000);
       const d = await r.json();
       if (d.retCode === 10006 || d.retCode === 10018) { lastErr = new Error('Bybit: rate limit (' + d.retCode + ')'); }
       else if (d.retCode !== 0) { lastErr = new Error('Bybit: ' + d.retMsg + ' (' + d.retCode + ')'); }
@@ -3095,7 +3141,10 @@ async function getKlines(sym, interval, limit) {
   );
   const list = (d.result && d.result.list) || [];
   if (!list.length) throw new Error('getKlines: pusta lista ' + sym);
-  return list.slice().reverse().map(k => [+k[0], +k[1], +k[2], +k[3], +k[4], +k[5]]);
+  const rows = list.slice().reverse().map(k => [+k[0], +k[1], +k[2], +k[3], +k[4], +k[5]])
+    .filter(k => isFinite(k[0]) && k[4] > 0 && k[2] > 0 && k[3] > 0);
+  if (!rows.length) throw new Error('getKlines: brak poprawnych swiec ' + sym);
+  return rows;
 }
 
 async function getLastPrice(sym) {
@@ -3103,7 +3152,9 @@ async function getLastPrice(sym) {
   const d = await fetchBybitWithRetry(`${BYBIT_BASE}/v5/market/tickers?category=spot&symbol=${bsym}`);
   const t = (d.result && d.result.list && d.result.list[0]) || null;
   if (!t) throw new Error('getPrice: brak danych ' + sym);
-  return +t.lastPrice;
+  const px = +t.lastPrice;
+  if (!isFinite(px) || px <= 0) throw new Error('getPrice: niepoprawna cena ' + sym + ' (' + t.lastPrice + ')');
+  return px;
 }
 
 async function getOrderbook(sym) {
@@ -3285,7 +3336,9 @@ async function revxMarketSell(sym, baseQty, cfg) {
   const filledQty = details && details.filled_base_size ? +details.filled_base_size : 0;
   if (!avgPrice || !filledQty) {
     await tgSend(cfg, '[KRYTYCZNE] Zlecenie SELL ' + order.id + ' (' + sym + ') zlozone na Revolut X, ale bot nie otrzymal average_price/filled_base_size po 3 probach — SPRAWDZ RECZNIE na Revolut X! Pozycja NADAL sledzona przez bota jako otwarta.');
-    throw new Error('Revolut X sell: zlecenie ' + order.id + ' zlozone, ale brak average_price/filled_base_size po 3 probach — pozycja NIE zamknieta (sprawdz recznie!)');
+    const eUnc = new Error('Revolut X sell: zlecenie ' + order.id + ' zlozone, ale brak average_price/filled_base_size po 3 probach — pozycja NIE zamknieta (sprawdz recznie!)');
+    eUnc.unconfirmedOrderId = order.id;   // closePosition zapamięta zlecenie i sprawdzi je w kolejnym skanie (zamiast wysyłać duplikat SELL)
+    throw eUnc;
   }
   return { price: avgPrice, qty: filledQty, orderId: order.id };
 }

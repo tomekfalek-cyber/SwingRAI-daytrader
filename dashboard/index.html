@@ -5326,7 +5326,7 @@ function _applySoundState() {
   if (_soundOn) {
     btn.textContent = '🔊 Sound';
     btn.classList.add('on');
-    if (!_audioCtx) _audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (!_audioCtx) { try { _audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (eAudio) { _audioCtx = null; } }  // brak/blokada AudioContext nie może przerwać startu UI
   } else {
     btn.textContent = '🔇 Sound';
     btn.classList.remove('on');
@@ -5386,6 +5386,14 @@ function playSound(type) {
   }
 }
 
+// showToast(msg, type, ms): skrót używany w ścieżce LIVE BUY (wcześniej nie istniał → ReferenceError w catch
+// i przerwanie obsługi błędu zakupu). Treść jest escapowana, bo toast() wstawia ją przez innerHTML.
+function showToast(msg, type, duration) {
+  var esc = String(msg == null ? '' : msg).replace(/[&<>"']/g, function(c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+  toast('Revolut X', esc, type || 'err', duration || 8000);
+}
 function toast(title, msg, type, duration) {
   type = type || 'info';
   duration = duration || 4000;
